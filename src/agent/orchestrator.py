@@ -541,12 +541,15 @@ class ReturnsOrchestrator:
             and row[0] == manager_id
         )
 
-    async def approve_exchange(self, turn: Turn, case_id: str, manager_id: int) -> FlowReply:
+    async def approve_exchange(
+        self, turn: Turn, case_id: str, manager_id: int, *, quote_id: str | None = None,
+    ) -> FlowReply:
         if (
             not await self.authorize_manager(turn, manager_id)
             or turn.data.case_id != case_id
             or turn.data.state != State.AWAITING_MANAGER_EXCHANGE
             or not turn.data.customer_consented
+            or (quote_id is not None and turn.data.quote_id != quote_id)
         ):
             return self.reply(
                 turn, "Подтверждение не принято. Проверьте менеджера и актуальную заявку."

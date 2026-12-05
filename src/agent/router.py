@@ -158,13 +158,16 @@ class SingleChatRouter:
         return await self._run(message.shop_id, message.customer_id, message.message_id, route)
 
     async def approve_exchange(
-        self, shop_id: str, customer_id: str, *, case_id: str, manager_id: int, event_id: str
+        self, shop_id: str, customer_id: str, *, case_id: str, manager_id: int, event_id: str,
+        quote_id: str | None = None,
     ) -> FlowReply:
         return await self._run(
             shop_id,
             customer_id,
             f"approve:{manager_id}:{event_id}",
-            lambda turn: self._returns.approve_exchange(turn, case_id, manager_id),
+            lambda turn: self._returns.approve_exchange(
+                turn, case_id, manager_id, quote_id=quote_id,
+            ),
         )
 
     async def confirm_payment(

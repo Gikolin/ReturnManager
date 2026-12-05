@@ -19,6 +19,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from src.agent.llm import PhotoTriage
 from src.agent.router import SingleChatRouter
 from src.agent.state import FlowReply
+from src.bot.manager import ManagerApproval
 from src.bot.storage import TelegramStore
 from src.bot.telegram_bot import TelegramAdapter
 from src.compliance.pii import PIILogFilter
@@ -101,7 +102,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 photos=store,
                 allow_demo=settings.allow_demo,
             )
-            adapter = TelegramAdapter(bot, router, store, shop_id=settings.bot_shop_id)
+            manager = ManagerApproval(bot, router, store, payments, shop_id=settings.bot_shop_id)
+            adapter = TelegramAdapter(
+                bot, router, store, shop_id=settings.bot_shop_id, manager=manager,
+            )
             await adapter.initialize()
 
             async def notify_payment(case: PaymentCase, reply: FlowReply) -> None:

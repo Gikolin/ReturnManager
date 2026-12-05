@@ -14,6 +14,7 @@ from aiogram.types import CallbackQuery, Message, User
 from src.agent.llm import MAX_PHOTO_BYTES, prepare_photo
 from src.agent.orchestrator import ChatMessage
 from src.agent.router import SingleChatRouter
+from src.bot.manager import ManagerApproval
 from src.bot.storage import TelegramStore
 from src.compliance.pii import redact_text
 from src.compliance.vat_54fz import ReceiptCustomer
@@ -39,9 +40,11 @@ def private_user(message: Message) -> User | None:
 
 class TelegramAdapter:
     def __init__(
-        self, bot: Bot, router: SingleChatRouter, store: TelegramStore, *, shop_id: str
+        self, bot: Bot, router: SingleChatRouter, store: TelegramStore, *, shop_id: str,
+        manager: ManagerApproval | None = None,
     ) -> None:
         self.bot, self.router, self.store, self.shop_id = bot, router, store, shop_id
+        self.manager = manager
         self.dispatcher = Dispatcher()
         self.dispatcher.message.register(self.start, CommandStart())
         self.dispatcher.message.register(self.message)
@@ -56,6 +59,8 @@ class TelegramAdapter:
                 if not await cursor.fetchone():
                     raise ValueError("Сначала создайте настроенный магазин в БД.")
         await self.router.initialize()
+        if self.manager:
+            await self.manager.initialize()
 
     async def start(self, message: Message, command: CommandObject) -> None:
         if private_user(message) is None:
@@ -152,8 +157,16 @@ class TelegramAdapter:
             or message.chat.id != user.id
             or user.is_bot
             or not query.data
-            or not re.fullmatch(r"c:[A-Za-z0-9_-]{24}", query.data)
         ):
+            return
+        if self.manager and re.fullmatch(r"m:[A-Za-z0-9_-]{24}", query.data):
+            try:
+                result = await self.manager.callback(query.data[2:], user.id)
+                await self.bot.send_message(user.id, result, parse_mode=None)
+            except Exception:
+                logger.warning("Manager callback failed; no automatic financial retry")
+            return
+        if not re.fullmatch(r"c:[A-Za-z0-9_-]{24}", query.data):
             return
         try:
             choice = await self.store.button(
@@ -178,6 +191,8 @@ class TelegramAdapter:
     async def retry_deliveries(self) -> None:
         while True:
             try:
+                if self.manager:
+                    await self.manager.tick()
                 await self.store.deliver(self.bot, self.shop_id)
             except Exception:
                 logger.warning("Telegram outbox temporarily unavailable")
