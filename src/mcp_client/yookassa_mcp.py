@@ -11,7 +11,7 @@ import re
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from time import monotonic
 from typing import Any, Literal, Self
 from uuid import uuid4
@@ -138,6 +138,7 @@ def _validate_receipt(arguments: JsonObject) -> None:
             or not 1 <= len(description.strip()) <= 128
             or type(quantity) is not int
             or quantity <= 0
+            or quantity > 999999999999999999
             or type(vat) is not int
             or not 1 <= vat <= 12
             or item.get("measure") != "piece"
@@ -146,7 +147,7 @@ def _validate_receipt(arguments: JsonObject) -> None:
             or item.get("payment_mode")
             not in {
                 "full_prepayment",
-                "prepayment",
+                "partial_prepayment",
                 "advance",
                 "full_payment",
                 "partial_payment",
@@ -168,7 +169,8 @@ def _validate_receipt(arguments: JsonObject) -> None:
                 or not 1 <= timezone <= 11
             ):
                 raise _invalid("Для маркировки укажите gs_1m, mark_mode='0' и timezone от 1 до 11.")
-        total += _amount(item.get("amount")) * quantity
+        with localcontext(Context(prec=50)):
+            total += _amount(item.get("amount")) * quantity
     if total != _amount(arguments.get("amount")):
         raise _invalid(
             "Пересоберите receipt: сумма цен × количество должна равняться amount операции."
