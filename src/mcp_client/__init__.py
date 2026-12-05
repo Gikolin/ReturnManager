@@ -1,0 +1,1 @@
+"""YooKassa MCP client package."""

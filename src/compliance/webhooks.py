@@ -1,0 +1,1 @@
+"""Webhook source validation placeholder."""
