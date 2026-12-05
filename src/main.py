@@ -1,1 +1,131 @@
-"""Application entry point; implementation is planned in later steps."""
+"""One-process Telegram long polling and read-only FastAPI/SSE dashboard.
+
+Run: python -m src.main. One server process/worker per Telegram bot is required.
+"""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from aiogram import Bot
+from fastapi import FastAPI
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from src.agent.llm import PhotoTriage
+from src.agent.router import SingleChatRouter
+from src.bot.storage import TelegramStore
+from src.bot.telegram_bot import TelegramAdapter
+from src.compliance.pii import PIILogFilter
+from src.config import LLMSettings, MCPSettings
+from src.db import Database
+from src.mcp_client.yookassa_mcp import YooKassaMCPClient
+from src.web.routes import EventFeed, create_web_router
+
+logger = logging.getLogger(__name__)
+
+
+class AppSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    telegram_bot_token: SecretStr = Field(default=SecretStr(""), repr=False)
+    bot_shop_id: str = Field(default="", max_length=64)
+    dashboard_token: SecretStr = Field(default=SecretStr(""), repr=False)
+    database_path: Path = Path("returns_manager.db")
+    app_host: str = "127.0.0.1"
+    app_port: int = Field(default=8000, ge=1, le=65535)
+    allow_demo: bool = False
+
+    def validate_runtime(self) -> None:
+        if not self.bot_shop_id or not self.telegram_bot_token.get_secret_value():
+            raise ValueError("Укажите BOT_SHOP_ID и TELEGRAM_BOT_TOKEN для запуска.")
+        if len(self.dashboard_token.get_secret_value()) < 32:
+            raise ValueError("Задайте случайный DASHBOARD_TOKEN длиной не менее 32 символов.")
+
+
+def configure_logging() -> None:
+    logging.basicConfig(level=logging.INFO)
+    # Suppress SDK/HTTP diagnostics that can include bot tokens, payloads or names.
+    for name in ("aiogram", "aiohttp", "httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    for name in ("", "uvicorn", "uvicorn.error"):
+        for handler in logging.getLogger(name).handlers:
+            if not any(isinstance(item, PIILogFilter) for item in handler.filters):
+                handler.addFilter(PIILogFilter())
+
+
+def create_app(settings: AppSettings | None = None) -> FastAPI:
+    try:
+        settings = settings or AppSettings()
+        settings.validate_runtime()
+    except Exception:
+        raise RuntimeError(
+            "Проверьте BOT_SHOP_ID, TELEGRAM_BOT_TOKEN, DASHBOARD_TOKEN (32+ символа) "
+            "и параметры запуска. Значения настроек скрыты."
+        ) from None
+    database = Database(settings.database_path)
+    feed = EventFeed(database)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        configure_logging()
+        async with AsyncExitStack() as stack:
+            try:
+                payments = await stack.enter_async_context(
+                    YooKassaMCPClient(
+                        MCPSettings(),
+                        trace_sink=feed.trace_sink(settings.bot_shop_id),
+                    )
+                )
+                triage = await stack.enter_async_context(PhotoTriage(LLMSettings()))
+                bot = Bot(settings.telegram_bot_token.get_secret_value())
+            except Exception:
+                raise RuntimeError("Проверьте MCP, VLM и Telegram; значения скрыты.") from None
+            stack.push_async_callback(bot.session.close)
+            store = TelegramStore(database)
+            router = SingleChatRouter(
+                database,
+                payments,
+                triage,
+                photos=store,
+                allow_demo=settings.allow_demo,
+            )
+            adapter = TelegramAdapter(bot, router, store, shop_id=settings.bot_shop_id)
+            await adapter.initialize()
+            # TaskGroup cancels siblings on failure; clients close only after tasks finish.
+            async with asyncio.TaskGroup() as group:
+                polling = group.create_task(adapter.poll(), name="telegram-polling")
+                deliveries = group.create_task(adapter.retry_deliveries(), name="telegram-outbox")
+                try:
+                    yield
+                finally:
+                    polling.cancel()
+                    deliveries.cancel()
+
+    app = FastAPI(title="Returns Manager", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.include_router(
+        create_web_router(
+            feed,
+            {settings.dashboard_token.get_secret_value(): settings.bot_shop_id},
+        )
+    )
+    return app
+
+
+def main() -> None:
+    configure_logging()
+    try:
+        settings = AppSettings()
+        app = create_app(settings)
+    except Exception:
+        logger.error("Проверьте настройки запуска, BOT_SHOP_ID и отдельный DASHBOARD_TOKEN.")
+        raise SystemExit(1) from None
+    # Disable URL access logs: malformed client URLs can themselves contain secrets.
+    uvicorn.run(app, host=settings.app_host, port=settings.app_port, access_log=False, workers=1)
+
+
+if __name__ == "__main__":
+    main()

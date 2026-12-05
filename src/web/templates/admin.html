@@ -1,1 +1,97 @@
-<!-- Admin dashboard placeholder; implementation is planned in step 7. -->
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Возвраты · Журнал агента</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <main class="max-w-5xl mx-auto p-6 md:p-10">
+    <p class="text-teal-400 text-sm uppercase tracking-widest">ИИ-менеджер возвратов и обменов</p>
+    <h1 class="text-3xl font-semibold mt-3">Журнал работы агента</h1>
+    <p class="text-slate-400 mt-3">Переходы между продавцом и менеджером возвратов, состояния заявки и вызовы MCP ЮKassa.</p>
+    <form id="connect" class="flex flex-wrap gap-3 mt-8">
+      <label class="sr-only" for="key">Ключ доступа к дашборду</label>
+      <input id="key" type="password" autocomplete="off" required placeholder="Ключ доступа к дашборду"
+        class="bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 flex-1 min-w-64">
+      <button class="bg-teal-400 text-slate-950 font-semibold rounded-lg px-5 py-3">Подключить</button>
+      <button id="stop" type="button" class="border border-slate-700 rounded-lg px-5 py-3">Отключить</button>
+    </form>
+    <div class="flex items-center justify-between my-6">
+      <p id="status" role="status" class="text-slate-400">Ожидаем подключения</p>
+      <span class="text-xs text-slate-500">Последние 200 событий</span>
+    </div>
+    <ol id="feed" class="space-y-3" aria-live="polite"></ol>
+    <p id="empty" class="border border-dashed border-slate-700 rounded-xl p-10 text-center text-slate-500">
+      Здесь появятся события, когда покупатель обратится в чат магазина.
+    </p>
+  </main>
+  <script>
+    const form = document.getElementById('connect'), key = document.getElementById('key');
+    const status = document.getElementById('status'), feed = document.getElementById('feed');
+    let active = null;
+    function show(event, data) {
+      const item = document.createElement('li');
+      item.className = 'rounded-xl border p-4 ' + (event === 'agent' && data.kind === 'HANDOFF'
+        ? 'border-teal-400 bg-teal-950' : 'border-slate-800 bg-slate-900');
+      if (event === 'agent') {
+        item.textContent = data.kind === 'HANDOFF'
+          ? `HANDOFF: ${data.from_agent.toUpperCase()} → ${data.to_agent.toUpperCase()} · ${data.state}`
+          : `STATE · ${data.state}`;
+      } else if (event === 'mcp') {
+        item.textContent = `MCP · ${data.tool || data.method} · ${data.outcome} · ${data.duration_ms} мс · попыток: ${data.attempts}`;
+      } else { item.textContent = data.message; }
+      feed.prepend(item);
+      while (feed.children.length > 200) feed.lastElementChild.remove();
+      document.getElementById('empty').hidden = true;
+    }
+    async function connect(token, controller) {
+      let cursor = '';
+      while (!controller.signal.aborted) {
+        try {
+          status.textContent = 'Подключаемся…';
+          const headers = {Authorization: 'Bearer ' + token};
+          if (cursor) headers['Last-Event-ID'] = cursor;
+          const response = await fetch('/events', {headers, signal: controller.signal, cache: 'no-store'});
+          if (response.status === 401) { status.textContent = 'Неверный ключ доступа'; return; }
+          if (!response.ok || !response.body) throw new Error('connection');
+          status.textContent = 'Подключено · события в реальном времени';
+          const reader = response.body.getReader(), decoder = new TextDecoder();
+          let buffer = '';
+          while (true) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, {stream: true}).replace(/\r/g, '');
+            let end;
+            while ((end = buffer.indexOf('\n\n')) >= 0) {
+              const block = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+              let event = '', payload = '', next = '';
+              for (const line of block.split('\n')) {
+                if (line.startsWith('event: ')) event = line.slice(7);
+                if (line.startsWith('data: ')) payload += line.slice(6);
+                if (line.startsWith('id: ')) next = line.slice(4);
+              }
+              if (payload && ['agent', 'mcp', 'gap'].includes(event)) show(event, JSON.parse(payload));
+              if (next) cursor = next;
+            }
+          }
+        } catch (error) { if (controller.signal.aborted) return; }
+        status.textContent = 'Связь прервана · повторное подключение…';
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (active) active.abort();
+      active = new AbortController(); feed.replaceChildren();
+      document.getElementById('empty').hidden = false;
+      const token = key.value; key.value = '';
+      connect(token, active);
+    });
+    document.getElementById('stop').addEventListener('click', () => {
+      if (active) active.abort(); status.textContent = 'Отключено';
+    });
+  </script>
+</body>
+</html>
