@@ -97,6 +97,33 @@ CREATE TABLE IF NOT EXISTS return_requests (
     FOREIGN KEY (shop_id, order_id, customer_id)
         REFERENCES orders(shop_id, id, customer_id)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS return_flows (
+    shop_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    context_json TEXT NOT NULL,
+    owner_token TEXT,
+    PRIMARY KEY (shop_id, customer_id),
+    FOREIGN KEY (shop_id, customer_id) REFERENCES sessions(shop_id, customer_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS routed_messages (
+    shop_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    reply_json TEXT NOT NULL,
+    PRIMARY KEY (shop_id, customer_id, message_id),
+    FOREIGN KEY (shop_id, customer_id) REFERENCES sessions(shop_id, customer_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS agent_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shop_id TEXT NOT NULL REFERENCES shops(id),
+    customer_id TEXT NOT NULL,
+    case_id TEXT,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    from_agent TEXT NOT NULL,
+    to_agent TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
 """
 
 
